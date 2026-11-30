@@ -79,9 +79,8 @@ def plot_Ysl(Ysl, expE_dict, nn, dn, eps, tmax, xmin, r_start, r_stop, r_step, n
         E = Corr(corr_obs)/(spatial_extent**3)
         return E
 
-    num_t_shown = 7
-    delta_n = int(nn/num_t_shown) # index stepsize in flow time
-    ind_list = [(i+1)*delta_n for i in range(num_t_shown)]
+    num_t_shown = min(7, nn)
+    ind_list = np.linspace(1, nn, num=num_t_shown, dtype=int).tolist()
     ts = [list(expE_dict.keys())[n] for n in ind_list]
     prange = [xmin, tmax-xmin]
 
@@ -103,6 +102,7 @@ def plot_Ysl(Ysl, expE_dict, nn, dn, eps, tmax, xmin, r_start, r_stop, r_step, n
     exp_vals = []
     ts = []
 
+    plt.figure()
     for i in range(len(t2expE_arr)):
         t = dn*eps*i
         t2expE_arr[i].gm()

@@ -198,7 +198,7 @@ def pseudo_Obs(value, dvalue, name, samples=1000):
             deltas *= dvalue / np.sqrt(np.var(deltas) / samples) / np.sqrt(1 + 3 / samples)
             deltas += value
             res = Obs(deltas, [name])
-            res.gamma_method(S=2, tau_exp=0)
+            res.gamma_method(S=2, tau_exp=0, rho_bin=1)
             if abs(res.dvalue - dvalue) < 1e-10 * dvalue:
                 break
 

@@ -1,12 +1,16 @@
-import numpy as np
-import autograd.numpy as anp
-import os
 import copy
+import os
+import pickle
+
+import autograd.numpy as anp
 import matplotlib.pyplot as plt
-import pyerrors as pe
+import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+import pyerrors as pe
 import pyerrors.linalg
-from hypothesis import given, strategies as st
 
 np.random.seed(0)
 
@@ -235,6 +239,7 @@ def test_gamma_method_kwargs():
     assert my_obs.S['ens'] == pe.Obs.S_global
     assert my_obs.tau_exp['ens'] == pe.Obs.tau_exp_global
     assert my_obs.N_sigma['ens'] == pe.Obs.N_sigma_global
+    assert my_obs.rho_bin['ens'] == pe.Obs.rho_bin_global
 
     my_obs.gamma_method(S=3.71)
     assert my_obs.S['ens'] == 3.71
@@ -272,9 +277,16 @@ def test_gamma_method_kwargs():
     assert my_obs.tau_exp['ens'] == 1.2
     assert my_obs.N_sigma['ens'] == 1.3
 
+    pe.Obs.tau_exp_dict = {}
+    pe.Obs.rho_bin_dict['ens'] = np.int64(2)
+    my_obs.gamma_method()
+    assert my_obs.rho_bin['ens'] == pe.Obs.rho_bin_dict['ens'] == 2
+
     pe.Obs.S_dict = {}
     pe.Obs.tau_exp_dict = {}
     pe.Obs.N_sigma_dict = {}
+    pe.Obs.rho_bin_dict = {}
+    pe.Obs.rho_bin_global = np.int64(1)
 
     my_obs = pe.Obs([np.random.normal(1, 0.8, 5)], ['ens'])
 
@@ -282,6 +294,392 @@ def test_gamma_method_kwargs():
     assert my_obs.S['ens'] == pe.Obs.S_global
     assert my_obs.tau_exp['ens'] == pe.Obs.tau_exp_global
     assert my_obs.N_sigma['ens'] == pe.Obs.N_sigma_global
+    assert my_obs.rho_bin['ens'] == 1
+    pe.Obs.rho_bin_global = 1
+
+    for rho_bin in [0, -1]:
+        with pytest.raises(ValueError):
+            my_obs.gamma_method(rho_bin=rho_bin)
+    for rho_bin in [True, 1.5, '2']:
+        with pytest.raises(TypeError):
+            my_obs.gamma_method(rho_bin=rho_bin)
+    my_obs.gamma_method(rho_bin=np.int64(1))
+    assert my_obs.rho_bin['ens'] == 1
+    with pytest.raises(ValueError, match='too large'):
+        pe.Obs([np.arange(20)], ['ens']).gamma_method(rho_bin=10)
+    pe.Obs([np.arange(20)], ['ens']).gamma_method(rho_bin=10, S=0)
+    pe.Obs([np.ones(20)], ['ens']).gamma_method(rho_bin=10)
+
+
+def test_gamma_method_rho_bin_one_is_default():
+    data = np.random.default_rng(5).normal(size=2000)
+    # Results from the rho_bin-agnostic implementation at the parent commit.
+    expected = [
+        ({}, [2, 0.5009995002498753, 0.031622776601683805, 0.021961211824551786, 0.0007764460902107379]),
+        ({'tau_exp': 10}, [2, 0.7471525316465029, 0.3302398212098993, 0.02681898212082712, 0.0009481942061078816])]
+    scalar_attributes = ['e_windowsize', 'e_tauint', 'e_dtauint', 'e_dvalue', 'e_ddvalue']
+    for (kwargs, reference) in expected:
+        default = pe.Obs([data], ['ens'])
+        explicit = pe.Obs([data], ['ens'])
+        default.gamma_method(**kwargs)
+        explicit.gamma_method(rho_bin=1, **kwargs)
+
+        for attribute in ['e_rho', 'e_drho', 'e_n_tauint', 'e_n_dtauint']:
+            assert np.array_equal(getattr(default, attribute)['ens'], getattr(explicit, attribute)['ens'])
+        for attribute in scalar_attributes:
+            assert getattr(default, attribute)['ens'] == getattr(explicit, attribute)['ens']
+        assert default.e_windowsize['ens'] == reference[0]
+        for attribute, expected_value in zip(scalar_attributes[1:], reference[1:], strict=True):
+            assert np.isclose(getattr(default, attribute)['ens'], expected_value, rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize(('rho_bin_global', 'rho_bin_dict'), [(4, {}), (1, {'ens': 4})])
+def test_pseudo_obs_ignores_rho_bin_defaults(monkeypatch, rho_bin_global, rho_bin_dict):
+    monkeypatch.setattr(pe.Obs, 'rho_bin_global', rho_bin_global)
+    monkeypatch.setattr(pe.Obs, 'rho_bin_dict', rho_bin_dict)
+
+    obs = pe.pseudo_Obs(1.0, 0.1, 'ens')
+
+    assert obs.rho_bin['ens'] == 1
+    assert abs(obs.dvalue - 0.1) < 1e-11
+
+
+def test_gamma_method_fixed_window():
+    rng = np.random.default_rng(12)
+    data = rng.normal(size=4000)
+    for i in range(1, len(data)):
+        data[i] = 0.8 * data[i - 1] + 0.6 * data[i]
+
+    automatic = pe.Obs([data], ['ens'])
+    automatic.gamma_method(rho_bin=4)
+    fixed = pe.Obs([data], ['ens'])
+    fixed.gamma_method(window=automatic.e_windowsize['ens'])
+
+    assert fixed.e_windowsize == automatic.e_windowsize
+    for attribute in ['e_tauint', 'e_dtauint', 'e_dvalue', 'e_ddvalue']:
+        assert getattr(fixed, attribute) == getattr(automatic, attribute)
+
+    uncorrelated = pe.Obs([data], ['ens'])
+    uncorrelated.gamma_method(S=0)
+    fixed.gamma_method(window=0)
+    assert fixed.e_windowsize == uncorrelated.e_windowsize
+    assert fixed.e_tauint == uncorrelated.e_tauint
+    assert fixed.e_dtauint == uncorrelated.e_dtauint
+    assert fixed.e_dvalue == uncorrelated.e_dvalue
+    assert fixed.e_ddvalue == uncorrelated.e_ddvalue
+
+
+def test_gamma_method_fixed_window_with_tail():
+    rng = np.random.default_rng(17)
+    data = rng.normal(size=4000)
+    automatic = pe.Obs([data], ['ens'])
+    automatic.gamma_method(tau_exp=10)
+    fixed = pe.Obs([data], ['ens'])
+    fixed.gamma_method(window=automatic.e_windowsize['ens'], tau_exp=10)
+
+    assert fixed.e_windowsize == automatic.e_windowsize
+    for attribute in ['e_tauint', 'e_dtauint', 'e_dvalue', 'e_ddvalue']:
+        assert getattr(fixed, attribute) == getattr(automatic, attribute)
+
+
+def test_gamma_method_fixed_window_with_tail_requires_history():
+    obs = pe.Obs([np.arange(5.)], ['ens'])
+    with pytest.raises(ValueError, match='at least 8 samples'):
+        obs.gamma_method(window=0, tau_exp=10)
+
+
+@pytest.mark.parametrize('kwargs', [{'tau_exp': 10}, {'window': 9, 'tau_exp': 10}])
+def test_gamma_method_constant_observable_ignores_tail_validation(kwargs):
+    obs = pe.Obs([np.ones(20)], ['ens'])
+    obs.gamma_method(**kwargs)
+    assert obs.dvalue == 0
+    assert obs.e_windowsize['ens'] == 0
+    obs.plot_rho()
+    plt.close('all')
+
+
+def test_gamma_method_fixed_window_per_ensemble():
+    rng = np.random.default_rng(19)
+    obs_a = pe.Obs([rng.normal(size=1000)], ['a'])
+    obs_b = pe.Obs([rng.normal(size=1000)], ['b'])
+    combined = obs_a + obs_b
+    combined.gamma_method(window={'a': np.int64(0), 'b': 2})
+
+    assert combined.e_windowsize == {'a': 0, 'b': 2}
+
+    partly_fixed = obs_a + obs_b
+    partly_fixed.gamma_method(window={'a': 0})
+    assert partly_fixed.e_windowsize['a'] == 0
+    assert partly_fixed.e_windowsize['b'] > 0
+
+    pe.gm([obs_a, combined], window={'a': 3, 'b': 2})
+    assert obs_a.e_windowsize == {'a': 3}
+    assert combined.e_windowsize == {'a': 3, 'b': 2}
+
+
+def test_gamma_method_fixed_window_overrides_rho_bin_default(monkeypatch):
+    monkeypatch.setattr(pe.Obs, 'rho_bin_global', 2)
+    obs = pe.Obs([np.arange(40)], ['ens'])
+    obs.gamma_method(window=2)
+    assert obs.rho_bin['ens'] == 1
+
+    with pytest.raises(ValueError, match='cannot be used together'):
+        obs.gamma_method(window=2, rho_bin=2)
+
+
+def test_gamma_method_fixed_window_validation():
+    obs = pe.Obs([np.arange(40)], ['ens'])
+    with pytest.raises(ValueError):
+        obs.gamma_method(window=-1)
+    for window in [True, 1.5, '2']:
+        with pytest.raises(TypeError):
+            obs.gamma_method(window=window)
+    obs.gamma_method(window={'other': 1})
+    assert obs.window == {}
+    with pytest.raises(ValueError, match='largest available window'):
+        obs.gamma_method(window=20)
+    with pytest.raises(ValueError, match='cannot be used together'):
+        obs.gamma_method(window=2, rho_bin=2)
+    with pytest.raises(ValueError, match='exponential-tail uncertainty'):
+        obs.gamma_method(window=10, tau_exp=10)
+
+
+def test_gamma_method_fixed_window_last_lag_drho():
+    obs = pe.Obs([np.arange(40, dtype=float)], ['ens'])
+    obs.gamma_method(window=19)
+
+    assert obs.e_windowsize['ens'] == 19
+    assert np.isnan(obs.e_drho['ens'][19])
+    assert np.isfinite(obs.dvalue)
+
+
+def test_gamma_method_binned_autocorrelation_selector():
+    rng = np.random.default_rng(7)
+    data = np.empty(4000)
+    noise = rng.normal(size=len(data))
+    data[0] = noise[0]
+    for i in range(1, len(data)):
+        data[i] = 0.8 * data[i - 1] + 0.6 * noise[i]
+
+    idl = [range(1, 2 * len(data) + 1, 2)]
+    raw = pe.Obs([data], ['ens'], idl=idl)
+    raw.gamma_method(rho_bin=1)
+    binned = pe.Obs([data], ['ens'], idl=idl)
+    binned.gamma_method(rho_bin=4)
+    blocked = pe.Obs([data.reshape(-1, 4).sum(axis=1)], ['ens'])
+    blocked.gamma_method()
+
+    assert np.allclose(binned.e_rho['ens'], raw.e_rho['ens'])
+    assert np.allclose(binned.e_rho_bins['ens'], blocked.e_rho['ens'])
+    assert np.allclose(binned.e_n_tauint['ens'], raw.e_n_tauint['ens'])
+    assert np.allclose(binned.e_n_dtauint['ens'], raw.e_n_dtauint['ens'])
+
+    window = binned.e_windowsize['ens']
+    assert isinstance(window, int)
+    gamma_zero = np.mean(binned.deltas['ens'] ** 2)
+    expected_tauint = raw.e_n_tauint['ens'][window] * (1 + (2 * window + 1) / len(data)) / (1 + 1 / len(data))
+    expected_dvalue = np.sqrt(2 * expected_tauint * gamma_zero * (1 + 1 / len(data)) / len(data))
+    assert window % 4 == 0
+    assert np.isclose(binned.e_tauint['ens'], expected_tauint)
+    assert np.isclose(binned.dvalue, expected_dvalue)
+    assert np.isclose(binned.ddvalue, binned.dvalue * np.sqrt((window + 0.5) / len(data)))
+
+    fixed = pe.Obs([data], ['ens'], idl=idl)
+    fixed.gamma_method(window=window)
+    assert np.isclose(binned.e_drho['ens'][window], fixed.e_drho['ens'][window])
+
+
+def test_gamma_method_binned_autocorrelation_window():
+    rho_bin = 4
+    rng = np.random.default_rng(42)
+    data = np.empty(10000)
+    noise = rng.normal(size=len(data))
+    data[0] = noise[0]
+    for i in range(1, len(data)):
+        data[i] = 0.95 * data[i - 1] + np.sqrt(1 - 0.95 ** 2) * noise[i]
+
+    raw = pe.Obs([data], ['ens'], idl=[range(len(data))])
+    raw.gamma_method()
+    binned = pe.Obs([data], ['ens'], idl=[range(len(data))])
+    binned.gamma_method(rho_bin=rho_bin)
+
+    assert np.isclose(binned.dvalue, raw.dvalue, rtol=0.01)
+
+    sparse = pe.Obs([data[::4]], ['ens'], idl=[range(0, len(data), 4)])
+    precise = pe.Obs([rng.normal(loc=1, scale=0.01, size=len(data))], ['ens'], idl=[range(len(data))])
+    sparse.gamma_method()
+    mixed = sparse * precise
+    mixed.gamma_method(rho_bin=rho_bin)
+
+    sparse_window = rho_bin * sparse.e_windowsize['ens']
+    assert abs(mixed.e_windowsize['ens'] - sparse_window) <= rho_bin
+
+    uncorrelated = pe.Obs([rng.normal(size=len(data))], ['ens'])
+    uncorrelated.gamma_method(rho_bin=rho_bin)
+    assert uncorrelated.e_windowsize['ens'] == rho_bin
+
+    short_rng = np.random.default_rng(1)
+    short_noise = short_rng.normal(size=4000)
+    short_data = np.empty_like(short_noise)
+    short_data[0] = short_noise[0]
+    for i in range(1, len(short_data)):
+        short_data[i] = 0.2 * short_data[i - 1] + np.sqrt(1 - 0.2 ** 2) * short_noise[i]
+    short = pe.Obs([short_data], ['ens'])
+    short.gamma_method(rho_bin=rho_bin)
+    assert short.e_rho_bins['ens'][0] == 1
+    assert short.e_drho_bins['ens'][0] == 0
+    window_index = short.e_windowsize['ens'] // rho_bin
+    assert np.isfinite(short.e_drho_bins['ens'][window_index])
+
+
+def test_gamma_method_binned_autocorrelation_error():
+    rng = np.random.default_rng(11)
+    data = rng.normal(size=4000)
+    obs = pe.Obs([data], ['ens'])
+    obs.gamma_method(rho_bin=3)
+    blocked = pe.Obs([data[:3999].reshape(-1, 3).sum(axis=1)], ['ens'])
+    blocked.gamma_method()
+
+    assert np.allclose(obs.e_rho_bins['ens'], blocked.e_rho['ens'])
+    assert obs.e_windowsize['ens'] == 3 * blocked.e_windowsize['ens']
+    computed = np.isfinite(obs.e_drho_bins['ens'])
+    assert np.allclose(obs.e_drho_bins['ens'][computed], blocked.e_drho['ens'][computed])
+
+
+@pytest.mark.parametrize('fft', [True, False])
+def test_gamma_method_binned_autocorrelation_preserves_sparse_support(fft):
+    rho_bin = 4
+    rng = np.random.default_rng(3)
+    noise = rng.normal(size=1000)
+    sparse_data = np.empty_like(noise)
+    sparse_data[0] = noise[0]
+    for i in range(1, len(sparse_data)):
+        sparse_data[i] = 0.8 * sparse_data[i - 1] + 0.6 * noise[i]
+
+    sparse = pe.Obs([sparse_data], ['ens'], idl=[range(0, 4000, rho_bin)])
+    sparse.gamma_method(fft=fft)
+    dense_constant = pe.Obs([np.ones(4000)], ['ens'], idl=[range(4000)])
+    mixed = sparse * dense_constant
+    mixed.gamma_method(rho_bin=rho_bin, fft=fft)
+
+    assert np.allclose(mixed.e_rho_bins['ens'], sparse.e_rho['ens'])
+    assert mixed.e_windowsize['ens'] == rho_bin * sparse.e_windowsize['ens']
+    sparse_window = sparse.e_windowsize['ens']
+    assert np.isclose(mixed.e_drho_bins['ens'][sparse_window], sparse.e_drho['ens'][sparse_window])
+    assert np.isclose(mixed.dvalue, sparse.dvalue, rtol=5e-4)
+
+
+@pytest.mark.parametrize('rho_bin', [4, 8])
+@pytest.mark.parametrize('fft', [True, False])
+def test_gamma_method_binned_autocorrelation_preserves_empty_blocks(fft, rho_bin):
+    n_blocks = 200
+    rng = np.random.default_rng(2026)
+    noise = rng.normal(size=n_blocks * rho_bin)
+    data = np.empty_like(noise)
+    data[0] = noise[0]
+    for i in range(1, len(data)):
+        data[i] = 0.85 * data[i - 1] + np.sqrt(1 - 0.85 ** 2) * noise[i]
+
+    occupied = np.tile(np.concatenate((np.ones(10, dtype=bool), np.zeros(10, dtype=bool))), 10)
+    occupied[-10:] = True
+    mask = np.repeat(occupied, rho_bin)
+    obs = pe.Obs([data[mask]], ['ens'], idl=[np.flatnonzero(mask)])
+    obs.gamma_method(rho_bin=rho_bin, fft=fft)
+
+    block_sums = data.reshape(n_blocks, rho_bin).sum(axis=1)
+    blocked = pe.Obs([block_sums[occupied]], ['ens'], idl=[np.flatnonzero(occupied)])
+    blocked.gamma_method(fft=fft)
+
+    assert np.allclose(obs.e_rho_bins['ens'], blocked.e_rho['ens'])
+    assert obs.e_windowsize['ens'] == rho_bin * blocked.e_windowsize['ens']
+    computed = np.isfinite(obs.e_drho_bins['ens'])
+    assert np.allclose(obs.e_drho_bins['ens'][computed], blocked.e_drho['ens'][computed])
+
+
+def test_gamma_method_binned_autocorrelation_replica_and_incomplete_blocks():
+    rho_bin = 4
+    rng = np.random.default_rng(8)
+    replica = [rng.normal(size=4002), rng.normal(size=3603)]
+    names = ['ens|r1', 'ens|r2']
+    obs = pe.Obs(replica, names, idl=[range(0, 2 * len(replica[0]), 2), range(1, 1 + 2 * len(replica[1]), 2)])
+    obs.gamma_method(rho_bin=rho_bin)
+
+    block_sums = [data[:len(data) // rho_bin * rho_bin].reshape(-1, rho_bin).sum(axis=1) for data in replica]
+    blocked = pe.Obs(block_sums, names)
+    blocked.gamma_method()
+
+    assert np.allclose(obs.e_rho_bins['ens'], blocked.e_rho['ens'])
+    assert obs.e_windowsize['ens'] == rho_bin * blocked.e_windowsize['ens']
+
+    direct = copy.deepcopy(obs)
+    direct.gamma_method(rho_bin=rho_bin, fft=False)
+    assert np.allclose(direct.e_rho_bins['ens'], obs.e_rho_bins['ens'])
+    assert direct.e_windowsize['ens'] == obs.e_windowsize['ens']
+
+
+def test_gamma_method_binned_autocorrelation_ignores_single_block_replicas():
+    rho_bin = 4
+    rng = np.random.default_rng(16)
+    noise = rng.normal(size=4000)
+    data = np.empty_like(noise)
+    data[0] = noise[0]
+    for i in range(1, len(data)):
+        data[i] = 0.8 * data[i - 1] + 0.6 * noise[i]
+
+    reference = pe.Obs([data], ['ens|r0'])
+    reference.gamma_method(rho_bin=rho_bin)
+
+    short_replica = [rng.normal(size=rho_bin + 1) for _ in range(20)]
+    names = ['ens|r0', *[f'ens|r{i}' for i in range(1, len(short_replica) + 1)]]
+    obs = pe.Obs([data, *short_replica], names)
+    obs.gamma_method(rho_bin=rho_bin)
+
+    assert np.allclose(obs.e_rho_bins['ens'], reference.e_rho_bins['ens'])
+    assert obs.e_windowsize['ens'] == reference.e_windowsize['ens']
+
+
+def test_gamma_method_binned_constant_observable():
+    obs = pe.Obs([np.ones(20)], ['ens'])
+    obs.gamma_method(rho_bin=2)
+
+    assert len(obs.e_rho_bins['ens']) == 0
+    assert len(obs.e_drho_bins['ens']) == 0
+    obs.plot_rho()
+    plt.close('all')
+
+
+def test_gamma_method_binned_vanishing_block_fluctuations():
+    obs = pe.Obs([np.tile([1.0, -1.0], 100)], ['ens'])
+    with pytest.raises(ValueError, match='Blocked fluctuations vanish'):
+        obs.gamma_method(rho_bin=2)
+
+    obs.gamma_method(window=2)
+    assert obs.e_windowsize['ens'] == 2
+
+
+@pytest.mark.parametrize('data', [np.arange(40), np.ones(40)])
+def test_gamma_method_binned_autocorrelation_tail_unsupported(data):
+    obs = pe.Obs([data], ['ens'])
+    with pytest.raises(ValueError, match='additional model for within-block correlations'):
+        obs.gamma_method(rho_bin=4, tau_exp=10)
+
+
+def test_gamma_method_old_pickle_defaults():
+    obs = pe.Obs([np.arange(20)], ['ens'])
+    obs.gamma_method()
+    del obs.rho_bin
+    del obs.e_rho_bins
+    del obs.e_drho_bins
+    del obs.window
+
+    restored = pickle.loads(pickle.dumps(obs))
+    assert restored.rho_bin == {'ens': 1}
+    assert restored.e_rho_bins == {}
+    assert restored.e_drho_bins == {}
+    assert restored.window == {}
+    restored.plot_tauint()
+    restored.plot_rho()
+    plt.close('all')
 
 
 def test_fft():

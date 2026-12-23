@@ -128,12 +128,22 @@ my_sum.details()
 
 The integrated autocorrelation time $\tau_\mathrm{int}$ and the autocorrelation function $\rho(W)$ can be monitored via the methods `pyerrors.obs.Obs.plot_tauint` and `pyerrors.obs.Obs.plot_rho`.
 
+For histories whose autocorrelation function has a short-scale sawtooth pattern, the window analysis can be coarse grained by passing an integer `rho_bin=b`. The linearized fluctuation history is divided into non-overlapping blocks of $b$ entries and the ordinary windowing procedure is applied to the sums within these blocks. Blocks without measurements remain gaps in this history. A window of $k$ blocks is mapped back to the raw window $W=kb$. The final integrated autocorrelation time and error are then evaluated from the unbinned autocorrelation function through $W$. Thus `rho_bin` changes how the window is selected, but not the estimator used at the selected physical window. Incomplete final blocks are discarded. For a smooth autocorrelation function, the automatically selected window need not agree with the unblocked choice up to the block resolution; blocking is intended to stabilize irregular short-lag patterns rather than reproduce the original automatic window, and selecting a larger window can make the resulting estimate noisier.
+
+The raw autocorrelation remains available in `e_rho`. For `rho_bin > 1`, `e_rho_bins` contains the normalized autocorrelation of the block-sum history, including its value one at block lag zero, and `plot_rho` displays this window-selection history on an axis in raw lag units. Its uncertainties are stored in `e_drho_bins` and are evaluated for the lags needed by the window analysis; entries that were not needed remain `NaN`. This construction retains the measurement-support pattern before blocking and is therefore useful when regularly missing measurements produce a sawtooth autocorrelation.
+
 If the parameter $S$ is set to zero it is assumed that the dataset does not exhibit any autocorrelation and the window size is chosen to be zero.
 In this case the error estimate is identical to the sample standard error.
+
+A summation window can also be fixed explicitly in raw lag units with `window=W`. For observables receiving contributions from several ensembles, a dictionary such as `window={'ens_a': 12, 'ens_b': 20}` sets the windows separately; ensembles omitted from the dictionary retain automatic window selection, and keys not present in a particular observable are ignored. A fixed window bypasses selection by $S$ and uses the unbinned analysis even if a different `rho_bin` default is configured. Explicitly passing both `window` and `rho_bin > 1` is rejected. Fixed windows deliberately have no global setting and remain visible at the call site. They can be combined with `tau_exp`, in which case the usual unbinned exponential tail is attached at the first omitted lag $W+1$.
 
 ### Exponential tails
 
 Slow modes in the Monte Carlo history can be accounted for by attaching an exponential tail to the autocorrelation function $\rho$ as suggested in [arXiv:1009.5228](https://arxiv.org/abs/1009.5228). The longest autocorrelation time in the history, $\tau_\mathrm{exp}$, can be passed to the `gamma_method` as parameter. In this case the automatic windowing procedure is vacated and the parameter $S$ does not affect the error estimate.
+
+`rho_bin > 1` is deliberately not supported together with `tau_exp > 0`. Blocking has an unambiguous role in the automatic analysis: it selects a physical window $W=kb$, after which the usual unbinned autocorrelation sum is evaluated through $W$. An exponential tail additionally requires the first omitted block covariance to be converted into correlations beyond $W$. That conversion is model dependent. For a smooth raw history, a block covariance contains a triangularly weighted sum of correlations at all raw lags within two blocks. For a regularly sparse history, the same block covariance can instead represent only one effective correlated measurement per block. Combining sparse and dense observables can remove the information needed to distinguish these cases.
+
+Consequently, the blocked history is used only for automatic window selection. Use `rho_bin=1` when an exponential-tail analysis is required. Supporting blocked exponential tails would require a separate, explicit choice of the within-block correlation model.
 
 ```python
 my_sum.gamma_method(tau_exp=7.2)

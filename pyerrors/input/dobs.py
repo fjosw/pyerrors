@@ -285,7 +285,7 @@ def _import_array(arr):
         return np.reshape(tmp, sh)
     else:
         print(name, m)
-        _check(False)
+        raise Exception("XML file format not supported")
 
 
 def _import_rdata(rd):

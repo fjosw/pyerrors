@@ -373,6 +373,16 @@ def test_dobsio():
                 assert(np.isclose(ol[i].r_values[name], rl[i].r_values[name]))
 
 
+def test_import_array_unsupported_layout():
+    import lxml.etree as et
+
+    arr = et.fromstring(
+        "<array><id>bad</id><layout>1 x y</layout> 1.0 </array>"
+    )
+    with pytest.raises(Exception, match="XML file format not supported"):
+        dobsio._import_array(arr)
+
+
 def test_reconstruct_non_linear_r_obs(tmp_path):
     to = (
         pe.Obs([np.random.rand(500), np.random.rand(1200)],

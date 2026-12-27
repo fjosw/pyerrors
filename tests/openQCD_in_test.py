@@ -268,3 +268,24 @@ def test_replica_order_of_files(tmp_path, order, explicit_names):
         name = f"ens|r{rep}"
         assert np.allclose(rwf.deltas[name] + rwf.r_values[name], 1 + charge[rep])
         assert np.allclose(qtop.deltas[name] + qtop.r_values[name], charge[rep])
+
+
+def test_replica_order_of_names_without_files(tmp_path):
+    for rep in [1, 2, 10]:
+        with open(tmp_path / f"ensr{rep}.ms1.dat", "wb") as fp:
+            fp.write(struct.pack("iii", 1, 1, 1))  # nrw, nfct, nsrc
+            for i in range(10):
+                fp.write(struct.pack("=idd", i + 1, 0.0, -np.log(100.0 * rep + i)))
+        with open(tmp_path / f"ensr{rep}.ms.dat", "wb") as fp:
+            fp.write(struct.pack("=iiid", 1, 0, 1, 0.1))  # dn, nn, tmax, eps
+            for i in range(10):
+                fp.write(struct.pack("=iddd", i + 1, 0.0, 0.0, 100.0 * rep + i))
+
+    # Detected files are sorted by replica number and so are the names
+    names = ["ens|r1", "ens|r10", "ens|r2"]
+    rwf = pe.input.openQCD.read_rwms(str(tmp_path), "ens", version="1.6", postfix="ms1", names=names)[0]
+    qtop = pe.input.openQCD.read_qtop(str(tmp_path), "ens", c=0, L=4, names=names)
+
+    for rep in [1, 2, 10]:
+        for obs in [rwf, qtop]:
+            assert np.isclose(obs.r_values[f"ens|r{rep}"], 100.0 * rep + 4.5)

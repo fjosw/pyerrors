@@ -1618,3 +1618,35 @@ def test_missing_replica():
     for op in [[O1O2, O1O2b], [O1O2O3, O1O2O3b]]:
         assert np.isclose(op[1].value, op[0].value)
         assert np.isclose(op[1].dvalue, op[0].dvalue, atol=0, rtol=5e-2)
+
+
+def test_gapped_replica_error_propagation():
+    rng = np.random.default_rng(12)
+    N = 1000
+    dat1 = rng.normal(1.0, 0.1, (3, N))
+    dat2 = 2.0 + 0.5 * dat1 + rng.normal(0.0, 0.1, (3, N))
+    names = ['E|1', 'E|2', 'E|3']
+
+    full = pe.Obs(list(dat2), names)
+    different_gaps = pe.Obs([dat1[0], dat1[1][::4], dat1[2][::2]], names, idl=[range(1, N + 1), range(1, N + 1, 4), range(1, N + 1, 2)])
+    gapped_and_missing = pe.Obs([dat1[0], dat1[1][::4]], names[:2], idl=[range(1, N + 1), range(1, N + 1, 4)])
+
+    def naive_variance(obs):
+        return sum(np.sum(delta ** 2) for delta in obs.deltas.values()) / obs.N ** 2
+
+    # Adding an observable with vanishing weight must not change the error
+    for obs in [different_gaps, gapped_and_missing]:
+        assert np.isclose(naive_variance(obs + 0 * full), naive_variance(obs), atol=0, rtol=1e-12)
+        summed = pe.linalg.matmul(np.array([[obs, 0 * full], [0 * full, obs]]), np.array([[pe.cov_Obs(1.0, 0.0, 'one')] * 2] * 2))[0, 0]
+        assert np.isclose(naive_variance(summed), naive_variance(obs), atol=0, rtol=1e-12)
+
+    # Explicit construction of the weighted average from independent ensembles
+    ratio = different_gaps / full
+    ratio.gamma_method(S=0)
+    weights = [1 / 1.75, 0.25 / 1.75, 0.5 / 1.75]
+    numerator = sum(w * pe.Obs([different_gaps.deltas[name] + different_gaps.r_values[name]], [name.replace('E|', 'E')], idl=[different_gaps.idl[name]]) for w, name in zip(weights, names))
+    denominator = sum(pe.Obs([full.deltas[name] + full.r_values[name]], [name.replace('E|', 'E')]) for name in names) / 3
+    explicit_ratio = numerator / denominator
+    explicit_ratio.gamma_method(S=0)
+    assert np.isclose(ratio.value, explicit_ratio.value)
+    assert np.isclose(ratio.dvalue, explicit_ratio.dvalue, atol=0, rtol=5e-3)

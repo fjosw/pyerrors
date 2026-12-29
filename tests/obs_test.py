@@ -152,7 +152,8 @@ def test_function_overloading():
     np.arccos(1 / b)
     np.arctan(1 / b)
     np.arctanh(1 / b)
-    #np.sinc(1 / b)  # Commented out for now
+    x = np.pi / b
+    assert (np.sinc(1 / b) - np.sin(x) / x).is_zero()
 
     b ** b
     0.5 ** b

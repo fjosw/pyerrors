@@ -75,6 +75,9 @@ class Obs:
         'tau_exp',
     ]
 
+    # NumPy 2.3+ checks the scalar dtype after multiplying by pi in sinc.
+    dtype: ClassVar[np.dtype] = np.dtype(object)
+
     S_global = 2.0
     S_dict: ClassVar[dict] = {}
     tau_exp_global = 0.0
@@ -863,6 +866,8 @@ class Obs:
             return derived_observable(lambda x, **kwargs: x[0] / x[1], [self, y], man_grad=[1 / y.value, - self.value / y.value ** 2])
         else:
             if isinstance(y, np.ndarray):
+                if y.ndim == 0:
+                    return self / y.item()
                 return np.array([self / o for o in y])
             elif y.__class__.__name__ in ['Corr', 'CObs']:
                 return NotImplemented
